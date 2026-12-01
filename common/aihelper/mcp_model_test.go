@@ -260,7 +260,7 @@ func TestMCPModelStreamFinalAnswer(t *testing.T) {
 	llm.stream = func(_ int, _ []*schema.Message) []*schema.Message {
 		return []*schema.Message{
 			schema.AssistantMessage("灯", nil),
-			schema.AssistantMessage("已打开", nil),
+			schema.AssistantMessage("亮着", nil),
 		}
 	}
 	c := &fakeMCPToolClient{tools: testMCPTools()}
@@ -273,7 +273,7 @@ func TestMCPModelStreamFinalAnswer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("StreamResponse: %v", err)
 	}
-	if got != "灯已打开" || strings.Join(chunks, "") != "灯已打开" {
+	if got != "灯亮着" || strings.Join(chunks, "") != "灯亮着" {
 		t.Fatalf("unexpected stream result: content=%q chunks=%v", got, chunks)
 	}
 	if len(c.calls) != 0 {
@@ -305,6 +305,9 @@ func TestMCPModelStreamCallsToolThenStreamsFinal(t *testing.T) {
 
 	var chunks []string
 	got, err := m.StreamResponse(context.Background(), []*schema.Message{schema.UserMessage("开灯")}, func(s string) {
+		if strings.HasPrefix(s, toolEventPrefix) {
+			return // 工具事件由前端单独渲染，不计入正文 chunk
+		}
 		chunks = append(chunks, s)
 	})
 	if err != nil {
@@ -420,7 +423,7 @@ func TestWithToolSystemPromptRequiresToolCall(t *testing.T) {
 	if original[0].Content != "记忆规则" {
 		t.Fatalf("input message must not be mutated: %q", original[0].Content)
 	}
-	for _, want := range []string{"记忆规则", "必须先调用 control_device", "不要编造成功结果"} {
+	for _, want := range []string{"记忆规则", "必须先调用 control_device", "不要编造成功结果", "不要反问确认"} {
 		if !strings.Contains(out[0].Content, want) {
 			t.Errorf("system prompt missing %q: %s", want, out[0].Content)
 		}

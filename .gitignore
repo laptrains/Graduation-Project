@@ -5,8 +5,9 @@
 # 本地运行配置（含数据库密码等，勿提交；config.toml.example 需提交）
 config/config.toml
 
-# AI 助手工作区数据
-.codebuddy/
+# AI 助手工作区数据（仅保留项目规则，随仓库共享）
+.codebuddy/*
+!.codebuddy/rules/
 
 # 编译产物
 bin/

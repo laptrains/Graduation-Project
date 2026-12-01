@@ -12,7 +12,7 @@
 | MQTT 环境与协议定义 | ✅ 完成 | EMQX 5.8（Docker）、`pkg/devproto` |
 | 设备控制链路 | ✅ 完成 | 参数校验、`req_id` 回执匹配、离线快速失败、超时语义 |
 | MCP Server / Client | ✅ 完成 | `list_devices`、`control_device`、`get_device_state`，Streamable HTTP |
-| LLM 接入（Tool Calling） | ✅ 完成 | `tools/list` 自动发现、多轮（上限 5）、流式、失败降级 |
+| LLM 接入（Tool Calling） | ✅ 完成 | `tools/list` 自动发现、多轮（上限 5）、流式、发现失败显式报错 |
 | Web 后端 | ✅ 完成 | 会话、历史分页、同步与 SSE 流式接口 |
 | 前端对话页 | ✅ 完成 | 会话列表、流式渲染、控制模式切换 |
 | 三层记忆 | ✅ 完成 | L1 窗口 + L2 滚动摘要 + L3 长期记忆 |
@@ -31,7 +31,7 @@
 | M1 环境与协议 | 打通基础设施 | `docker-compose.yml`、`pkg/devproto` | 模拟器可连接 Broker 并收发消息 | ✅ |
 | M2 设备控制链路 | 指令能可靠下发并拿到回执 | `pkg/device`、`common/mqtt` | 单测覆盖成功/失败/超时/离线/迟到回执 | ✅ |
 | M3 MCP 服务化 | 设备能力以标准工具暴露 | `cmd/device-mcp-server`、`common/mcp/*` | MCP Inspector 与 `mcp-cli` 均可直连控制 | ✅ |
-| M4 LLM 接入 | 自然语言驱动工具调用 | `common/aihelper` | 一句多设备、多轮调用、流式输出、降级可用 | ✅ |
+| M4 LLM 接入 | 自然语言驱动工具调用 | `common/aihelper` | 一句多设备、多轮调用、流式输出；MCP 不可用时明确报错而非静默降级 | ✅ |
 | M5 前端与记忆 | 可用性与长会话可用 | `vue-frontend`、`pkg/memory` | 页面完成控制；50 轮后上下文规模不增长 | ✅ |
 | M6 硬件落地 | 真实设备替换模拟器 | `firmware/` | 后端零改动即可控制实物，掉电后能报离线 | ⏳ |
 | M7 测试与论文 | 数据支撑论文 | 测试报告、图表 | 测试项全部通过，指标可复现 | ⏳ |
@@ -89,7 +89,7 @@
 | T8 | 重连恢复 | 重启 MCP Server | 通过 Retain 状态恢复，无需重新控制设备 |
 | T9 | 长会话记忆 | 连续对话 50 轮以上 | 注入上下文规模保持稳定，不随轮数增长 |
 | T10 | 流式首帧 | 新会话流式提问 | 首帧为 `{"sessionId": "..."}`，结束为 `data: [DONE]` |
-| T11 | MCP 不可用降级 | 关闭 MCP Server 后聊天 | 降级为普通对话，不报错卡死 |
+| T11 | MCP 不可用时显式报错 | 关闭 MCP Server 后用 MCP 模式提问 | 返回"工具服务不可用"类明确错误，**不静默降级、不假装执行**；普通对话模式不受影响 |
 | T12 | 查看设备状态 | 先 `control` 一次，再 `mcp-cli state relay_light`；另测从未上报的设备 | 返回最近状态与上报时间；无记录时明确说"暂无状态记录"，不编造 |
 
 ### 2. 性能指标

@@ -1,0 +1,66 @@
+---
+description: GopherAI 项目硬约束：开工前必读 AGENTS.md 踩坑清单，避免重复犯已知错误
+alwaysApply: true
+enabled: true
+updatedAt: 2026-11-30T00:00:00.000Z
+provider:
+---
+
+# GopherAI 项目工作准则
+
+## 0. 首要动作：先读 AGENTS.md
+
+**在本项目里做任何改动或调试之前，必须先完整读一遍项目根目录的 `AGENTS.md`**（用 `read_file`，不要凭记忆或转述）。
+
+`AGENTS.md` 是唯一权威的踩坑记录，本文件只是无法读取时的兜底摘要。两者冲突时**以 `AGENTS.md` 为准**。
+发现新坑时，把结论补进 `AGENTS.md`，而不是只留在对话里。
+
+## 1. 端口（写文档、写命令前必须核对）
+
+| 服务 | 端口 |
+|---|---|
+| MySQL | 3307（宿主 3306 被 WSL 原生 MySQL 占用） |
+| Redis | 6380 |
+| EMQX MQTT | **1883**（不是 8083 WebSocket，也不是 18083 Dashboard） |
+| MCP Server | 8081，端点 `http://localhost:8081/mcp` |
+| 后端 | 9090 |
+| 前端 dev | 8080，被占用会自行递增到 8081/8082 |
+
+- **不要拿 8080~8082 做 MCP 测试端口**，用 `-http-addr :18081` 这类高位端口。
+
+## 2. 测试前必须清场
+
+- Git Bash 里 `taskkill` 必须双斜杠：`taskkill //F //IM simulator.exe`
+- `bin/*.exe` 后台启动后**关终端不会退出**，表现为「明明停了模拟器，设备还在线」
+- MySQL 容器 `Up` 之后还要等 10~20 秒才接受连接
+
+## 3. 超时测试的正确做法（最容易错）
+
+- `taskkill /F` 会立刻关 TCP，Broker 马上发遗嘱，设备表现为 0ms 离线 → 走的是**离线快速失败**，到不了超时
+- `-keepalive` 对正常关 socket 无效
+- 测超时用 `-drop-status`（在线但不回执）；测迟到回执用 `-status-delay 5s`
+- `NodeUnknown ≠ NodeOffline`：从未收到状态时会照常下发并等超时，别误判「快速失败没生效」
+
+## 4. MCP 行为以代码为准，不以旧文档为准
+
+- **MCP 模式下工具发现失败是直接报错，不降级为普通聊天**（`common/aihelper/model.go` 的 `bindTools`；降级会导致「没执行却声称成功」的幻觉）。写文档时不要写「降级」
+- 验证工具层行为一律用 `mcp-cli`，不要看聊天界面的话术（那是模型的二次包装）
+- `mcp-cli` 的 `-url` 必须写在子命令**前面**
+
+## 5. 数据安全
+
+- **不要直接 `UPDATE`/`DELETE` `messages`、`sessions`**：后端有内存态（AIHelper、SessionMemory 窗口与 `digested_count` 水位线、userMemoryHub），直改 DB 会错位。只读排查可以
+- 消息异步批量落库（≤500ms / 50 条），刚发完立刻查历史少 1~2 条属正常
+
+## 6. 前端
+
+- 项目路径含括号 `GopherAI-v2(1)`，`vue.config.js` 的相对 glob 是为此改的，**不要改回去**
+- 历史接口用 `beforeId` 游标分页，**不要改回 `page+1`**（加载期间有新消息会重复/漏读）
+- 前端 `/api` 由 devServer 代理重写到 `/api/v1`
+
+## 7. 文档与提交
+
+- 架构与协议改 `design.md`；进度、计划、测试改 `roadmap.md`；不混写
+- 改完文档同步 `README.md`、`roadmap.md`、`openspec/`（涉及能力变更时）
+- 提交走分支，不直推 `main`：`feat/*`、`docs/*`、`fix/*`，合并用 `--no-ff`，提交信息用 Conventional Commits
+- 提交前确认 `.env`、`config/config.toml`、`bin/`、`logs/` 没有被带进索引

@@ -60,7 +60,8 @@ type Commander struct {
 
 	mu      sync.Mutex
 	pending map[string]*pendingReq
-	nodes   map[string]nodeEntry
+
+	nodes map[string]nodeEntry
 	// states 每个设备的最新状态（初始状态上报与控制回执都会刷新），供 get_device_state 查询
 	states map[string]devproto.ActuatorStatus
 }
@@ -206,9 +207,9 @@ func (c *Commander) HandleStatus(topic string, payload []byte) {
 func (c *Commander) handleNode(id string, payload []byte) {
 	// online 用指针解析：字段缺失（如误发到节点 topic 的其他消息）时保持原状态，不误判离线
 	var st struct {
-		Online *bool   `json:"online"`
-		Reason string  `json:"reason"`
-		Conn   string  `json:"conn"`
+		Online *bool  `json:"online"`
+		Reason string `json:"reason"`
+		Conn   string `json:"conn"`
 	}
 	if err := json.Unmarshal(payload, &st); err != nil {
 		c.logger.Warn("invalid node status", "node", id, "err", err)
