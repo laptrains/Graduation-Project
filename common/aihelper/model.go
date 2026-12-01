@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 
@@ -147,7 +148,9 @@ const (
 	defaultMaxToolRounds = 5
 
 	toolRoundLimitMessage = "工具调用次数已达到上限，请稍后重试或换一种说法。"
-	toolSystemPrompt      = "你可以使用 MCP 工具完成用户的请求。凡是涉及设备开关、角度调节或状态变更的请求，必须先调用 control_device，并在收到工具成功结果后才能声称操作已完成；一次涉及多个设备时，对每个设备分别调用一次。查询设备当前状态（灯是否开着、风扇状态、窗帘角度等）时使用 get_device_state，不要根据对话历史或之前的控制结果推断当前状态。不要根据历史对话、工具描述或已有状态推断本次操作已成功。工具返回离线、超时或错误时，如实向用户说明原因，不要编造成功结果。"
+	toolSystemPrompt      = "你可以使用 MCP 工具完成用户的请求。凡是涉及设备开关、角度调节或状态变更的请求，必须先调用 control_device，并在收到工具成功结果后才能声称操作已完成；一次涉及多个设备时，对每个设备分别调用一次。查询设备当前状态（灯是否开着、风扇状态、窗帘角度等）时使用 get_device_state，不要根据对话历史或之前的控制结果推断当前状态。不要根据历史对话、工具描述或已有状态推断本次操作已成功。工具返回离线、超时或错误时，如实向用户说明原因，不要编造成功结果。用户说“太大了”“好热”等模糊表达时，先反问确认设备与参数，或调用 list_devices / get_device_state 获取依据；本轮没有工具返回结果时，禁止使用“已打开”“已调整”“已关闭”等完成态措辞。"
+	toolEventPrefix       = "\x00TOOL\x00"
+	toolCallGuardMessage  = "（系统校验：本轮没有调用任何设备工具，上述执行描述不成立。请重新说明要控制的设备与动作。）"
 )
 
 // mcpToolClient 自动发现与调用所需的最小 MCP 客户端能力
@@ -322,6 +325,7 @@ func (m *MCPModel) GenerateResponse(ctx context.Context, messages []*schema.Mess
 		return nil, err
 	}
 	msgs := withToolSystemPrompt(append([]*schema.Message(nil), messages...))
+	calledTool := false
 
 	for round := 0; ; round++ {
 		resp, err := llm.Generate(ctx, msgs)
@@ -329,13 +333,18 @@ func (m *MCPModel) GenerateResponse(ctx context.Context, messages []*schema.Mess
 			return nil, fmt.Errorf("mcp generate failed: %w", err)
 		}
 		if len(resp.ToolCalls) == 0 {
+			// 事后校验：没有调用任何工具却声称设备已动作，属于幻觉，不能返回给用户
+			if !calledTool && hasCompletionClaim(resp.Content) {
+				return schema.AssistantMessage(toolCallGuardMessage, nil), nil
+			}
 			return resp, nil
 		}
+		calledTool = true
 		if round >= m.roundLimit() {
 			return schema.AssistantMessage(toolRoundLimitMessage, nil), nil
 		}
 		msgs = append(msgs, resp)
-		msgs = append(msgs, m.executeToolCalls(ctx, resp.ToolCalls)...)
+		msgs = append(msgs, m.executeToolCalls(ctx, resp.ToolCalls, nil)...)
 	}
 }
 
@@ -350,6 +359,7 @@ func (m *MCPModel) StreamResponse(ctx context.Context, messages []*schema.Messag
 		return "", err
 	}
 	msgs := withToolSystemPrompt(append([]*schema.Message(nil), messages...))
+	calledTool := false
 
 	for round := 0; ; round++ {
 		stream, err := llm.Stream(ctx, msgs)
@@ -386,8 +396,14 @@ func (m *MCPModel) StreamResponse(ctx context.Context, messages []*schema.Messag
 			}
 		}
 		if merged == nil || len(merged.ToolCalls) == 0 {
+			// 流式文本已经发出，无法撤回；在末尾追加校验提示，明确推翻虚假的执行描述
+			if !calledTool && hasCompletionClaim(buf.String()) && cb != nil {
+				cb(toolCallGuardMessage)
+				return buf.String() + toolCallGuardMessage, nil
+			}
 			return buf.String(), nil
 		}
+		calledTool = true
 		if round >= m.roundLimit() {
 			if cb != nil {
 				cb(toolRoundLimitMessage)
@@ -395,8 +411,16 @@ func (m *MCPModel) StreamResponse(ctx context.Context, messages []*schema.Messag
 			return buf.String() + toolRoundLimitMessage, nil
 		}
 		msgs = append(msgs, merged)
-		msgs = append(msgs, m.executeToolCalls(ctx, merged.ToolCalls)...)
+		msgs = append(msgs, m.executeToolCalls(ctx, merged.ToolCalls, cb)...)
 	}
+}
+
+// completionClaimRe 匹配“已打开/已调到…”等完成态措辞；只在未调用工具时用于拦截虚假执行回报
+var completionClaimRe = regexp.MustCompile(`(?:已(?:经)?|已将|已把)[^。！？\n]{0,24}(?:打开|关闭|开启|关掉|调整|调到|拉到|设置成|设成|拉上|拉开|全开|全关)|(?:打开|关闭|开启|关掉|调整|调到|拉到|设置成|设成|拉上|拉开)(?:了|到|[^。！？\n]{0,12}了)[^。！？\n]{0,16}`)
+
+// hasCompletionClaim 判断回复是否声称设备动作已经完成
+func hasCompletionClaim(s string) bool {
+	return completionClaimRe.MatchString(s)
 }
 
 // roundLimit 最大工具调用轮数，超过后停止并给出提示
@@ -424,12 +448,14 @@ func withToolSystemPrompt(msgs []*schema.Message) []*schema.Message {
 	return append([]*schema.Message{schema.SystemMessage(toolSystemPrompt)}, out...)
 }
 
-// executeToolCalls 依次执行模型发起的工具调用，并把结果包装成 Tool 消息回灌给模型
-func (m *MCPModel) executeToolCalls(ctx context.Context, calls []schema.ToolCall) []*schema.Message {
+// executeToolCalls 依次执行模型发起的工具调用，并把结果包装成 Tool 消息回灌给模型。
+// cb 非空时额外下发工具事件，供前端展示真实调用记录（演示与排障用）。
+func (m *MCPModel) executeToolCalls(ctx context.Context, calls []schema.ToolCall, cb StreamCallback) []*schema.Message {
 	out := make([]*schema.Message, 0, len(calls))
 	c, err := m.getClient(ctx)
 	for _, call := range calls {
 		var text string
+		ok := false
 		switch {
 		case err != nil:
 			text = "工具调用失败：" + err.Error()
@@ -447,10 +473,19 @@ func (m *MCPModel) executeToolCalls(ctx context.Context, calls []schema.ToolCall
 			text = mcpclient.ResultText(res)
 			if res != nil && res.IsError {
 				text = "工具返回错误：" + text
+				break
 			}
+			ok = true
 			if text == "" {
 				text = "工具已执行，无返回内容"
 			}
+		}
+		if cb != nil {
+			raw := strings.TrimSpace(call.Function.Arguments)
+			if raw == "" {
+				raw = "{}"
+			}
+			cb(toolEventPrefix + fmt.Sprintf(`{"name":%q,"args":%s,"ok":%t}`, call.Function.Name, raw, ok))
 		}
 		out = append(out, schema.ToolMessage(text, call.ID, schema.WithToolName(call.Function.Name)))
 	}

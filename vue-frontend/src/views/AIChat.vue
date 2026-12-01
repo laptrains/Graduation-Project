@@ -61,6 +61,13 @@
             <b>中枢</b>
             <span class="streaming-indicator">●</span>
           </div>
+          <div v-if="streamMessage.tools && streamMessage.tools.length" class="tool-trace">
+            <div v-for="(tool, i) in streamMessage.tools" :key="i" class="tool-trace-item">
+              <span class="tool-badge">工具调用</span>
+              <code>{{ tool.name }}({{ formatToolArgs(tool.args) }})</code>
+              <span :class="tool.ok ? 'tool-ok' : 'tool-fail'">{{ tool.ok ? '成功' : '失败' }}</span>
+            </div>
+          </div>
           <div class="message-content" v-html="renderMarkdown(streamMessage.content)"></div>
         </div>
         <div v-if="!currentMessages.length && !streamMessage" class="chat-empty">
@@ -103,6 +110,8 @@ export default {
 
     // 历史消息分页大小（后端单页上限 100）
     const HISTORY_PAGE_SIZE = 30
+    // 后端工具事件前缀，需与 common/aihelper/model.go 的 toolEventPrefix 一致
+    const TOOL_EVENT_PREFIX = '\u0000TOOL\u0000'
 
     // 会话集合：{ [sessionId]: { id, name, messages, loaded, page, total, hasMore, loadingMore } }
     const sessions = ref({})
@@ -135,6 +144,13 @@ export default {
       const s = streamState.value
       return s && s.sessionKey === activeKey.value ? s : null
     })
+    const formatToolArgs = (args) => {
+      try {
+        return JSON.stringify(args || {})
+      } catch (e) {
+        return String(args || '')
+      }
+    }
     const loading = computed(() => {
       if (pendingKey.value && pendingKey.value === activeKey.value) return true
       const s = streamState.value
@@ -468,7 +484,7 @@ export default {
       // 流式状态与视图绑定解耦：只记录归属的 sessionKey，切换会话不会写错数组
       // 必须是 reactive：直接改原始对象不会触发视图更新，且 ref 里存放的是深层代理，
       // 用原始对象做 === 比较会永远失败（导致 streamState 清不掉、按钮一直停在“发送中”）
-      const state = reactive({ sessionKey: startKey, content: '', status: 'streaming' })
+      const state = reactive({ sessionKey: startKey, content: '', status: 'streaming', tools: [] })
       const controller = new AbortController()
       streamAbort = controller
       streamState.value = state
@@ -554,7 +570,19 @@ export default {
               }
               if (parsed.message) throw new Error(String(parsed.message))
               if (typeof parsed.delta === 'string') {
-                await appendChunk(parsed.delta)
+                const delta = parsed.delta
+                if (delta.startsWith(TOOL_EVENT_PREFIX)) {
+                  try {
+                    const evt = JSON.parse(delta.slice(TOOL_EVENT_PREFIX.length))
+                    if (evt && evt.name) {
+                      state.tools.push({ name: evt.name, args: evt.args || {}, ok: Boolean(evt.ok) })
+                    }
+                  } catch (e) {
+                    console.warn('invalid tool event', e)
+                  }
+                } else {
+                  await appendChunk(delta)
+                }
               }
               continue
             }
@@ -655,6 +683,7 @@ export default {
       currentSession,
       currentMessages,
       streamMessage,
+      formatToolArgs,
       inputMessage,
       loading,
       messagesRef,
@@ -1006,6 +1035,47 @@ export default {
   border-radius: 3px;
   font-family: Consolas, "Courier New", monospace;
   font-size: 13px;
+}
+
+.tool-trace {
+  margin-bottom: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.tool-trace-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  border-left: 2px solid var(--amber);
+  background: rgba(255, 255, 255, 0.04);
+  font-size: 12px;
+}
+
+.tool-trace-item code {
+  font-family: Consolas, "Courier New", monospace;
+  color: var(--ink-dim);
+  word-break: break-all;
+}
+
+.tool-badge {
+  flex: none;
+  color: var(--amber);
+  font-size: 11px;
+}
+
+.tool-ok {
+  flex: none;
+  color: #5fbf7f;
+  font-size: 11px;
+}
+
+.tool-fail {
+  flex: none;
+  color: #e06c75;
+  font-size: 11px;
 }
 
 /* ===== 输入条 ===== */
