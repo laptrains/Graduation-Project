@@ -423,7 +423,7 @@ func TestWithToolSystemPromptRequiresToolCall(t *testing.T) {
 	if original[0].Content != "记忆规则" {
 		t.Fatalf("input message must not be mutated: %q", original[0].Content)
 	}
-	for _, want := range []string{"记忆规则", "必须先调用 control_device", "不要编造成功结果"} {
+	for _, want := range []string{"记忆规则", "必须先调用 control_device", "不要编造成功结果", "不要反问确认"} {
 		if !strings.Contains(out[0].Content, want) {
 			t.Errorf("system prompt missing %q: %s", want, out[0].Content)
 		}
