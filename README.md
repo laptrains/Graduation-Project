@@ -100,7 +100,27 @@ go run ./cmd/device-mcp-server     # 端点 http://localhost:8081/mcp
 go run ./cmd/simulator             # 虚拟 ESP32 节点 esp32_01
 ```
 
-在聊天界面把模式切到「MCP 设备控制」，输入「把灯打开，窗帘拉开一半」即可。
+打开 [控制台](http://127.0.0.1:8080/)，默认使用「MCP 设备控制」和流式回复。升级后请重新编译并重启 Go 后端和 MCP Server，旧版 MCP Server 缺少控制台需要的结构化状态。
+
+### 5. 使用控制台
+
+- **手动控制**　点客厅灯、风扇开关，或拖动窗帘滑杆后松手。手动操作直接调用 MCP，无需模型。设备回执到达后更新图示，未确认时会提示。
+- **AI 助手**　在「同时打开」中选择「小灯 + 风扇」「风扇 + 窗帘」或「小灯 + 窗帘」，确认或修改输入框里的指令，按 Enter 一次发送。组合中的窗帘默认全部拉开。收到回执后展开「执行详情」查看每台设备的工具参数和耗时。
+- **查看记录**　右侧时钟打开历史会话。顶部「操作记录」展示本页最近 50 次手动操作和流式工具调用，刷新页面后清空。历史会话保留文字，不重建工具回执。
+- **设置**　齿轮里可切换「普通对话」及流式回复。设备状态来自 MCP 最近上报，页面可见时每 10 秒刷新一次，也可以点客厅右侧的刷新按钮。
+
+### 自动化验收
+
+```bash
+go test ./...
+cd vue-frontend
+npm ci
+npm test
+npm run lint -- --no-fix
+npm run build
+```
+
+浏览器测试使用独立端口 `18180`，拦截 API 请求，避免触发真实设备或写入会话。Windows 默认使用已安装的 Chrome，可通过 `PW_CHANNEL=msedge` 选择 Edge。其他平台先执行 `npx playwright install chromium`。
 
 ## MCP 工具
 
@@ -166,9 +186,11 @@ firmware/                  ESP32 固件（待实现）
 
 ## 截图
 
-| 控制台 | 对话控制 |
-|---|---|
-| ![控制台](vue-frontend/demo-menu.png) | ![对话](vue-frontend/demo-chat.png) |
+![桌面控制台与双设备执行回执示例](vue-frontend/demo-chat.png)
+
+图中「小灯 + 风扇」来自控制台联调。模型在一轮对话中调用两次 `control_device`，MCP Server 经 EMQX 收到虚拟 ESP32 的两条回执。
+
+[控制台首页](vue-frontend/demo-menu.png) · [手机布局](vue-frontend/demo-chat-mobile.png)
 
 ## 已知限制
 

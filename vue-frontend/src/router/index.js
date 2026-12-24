@@ -1,16 +1,14 @@
 import { createRouter, createWebHistory } from 'vue-router'
-import Menu from '../views/Menu.vue'
 import AIChat from '../views/AIChat.vue'
 
 const routes = [
   {
     path: '/',
-    redirect: '/menu'
+    redirect: '/ai-chat'
   },
   {
     path: '/menu',
-    name: 'Menu',
-    component: Menu
+    redirect: '/ai-chat'
   },
   {
     path: '/ai-chat',

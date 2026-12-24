@@ -4,6 +4,7 @@ package client
 import (
 	"context"
 	"fmt"
+	"os"
 	"strings"
 
 	mcpclient "github.com/mark3labs/mcp-go/client"
@@ -20,6 +21,14 @@ const (
 // MCPClient MCP 客户端
 type MCPClient struct {
 	c *mcpclient.Client
+}
+
+// ServerURL 保证手动控制和 AI 对话访问同一个设备服务。
+func ServerURL() string {
+	if url := strings.TrimSpace(os.Getenv("MCP_SERVER_URL")); url != "" {
+		return url
+	}
+	return "http://localhost:8081/mcp"
 }
 
 // NewMCPClient 创建基于 Streamable HTTP 的客户端，例如 http://localhost:8081/mcp

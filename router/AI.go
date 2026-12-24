@@ -1,12 +1,15 @@
 package router
 
 import (
+	"GopherAI/controller/devices"
 	"GopherAI/controller/session"
 
 	"github.com/gin-gonic/gin"
 )
 
 func AIRouter(r *gin.RouterGroup) {
+	r.GET("/devices", devices.List)
+	r.POST("/devices/control", devices.Control)
 
 	// 聊天相关接口
 	{

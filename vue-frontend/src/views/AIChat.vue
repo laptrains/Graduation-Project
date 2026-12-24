@@ -1,113 +1,133 @@
 <template>
-  <div class="ai-chat-container">
-    <!-- 左侧会话列表 -->
-    <div class="session-list">
-      <div class="session-list-header">
-        <span>会话</span>
-        <button class="new-chat-btn" @click="createNewSession">＋ 新会话</button>
-      </div>
-      <ul class="session-list-ul">
-        <li
-          v-for="session in sessions"
-          :key="session.id"
-          :class="['session-item', { active: currentSessionId === session.id }]"
-          @click="switchSession(session.id)"
-        >
-          {{ session.name || `会话 ${session.id}` }}
-        </li>
-      </ul>
-    </div>
-
-    <!-- 右侧聊天区域 -->
-    <div class="chat-section">
-      <div class="top-bar">
-        <button class="back-btn" @click="$router.push('/menu')">← 控制台</button>
-        <div class="nameplate"><span class="led"></span><span class="nameplate-text">智能家居控制台</span></div>
-        <div class="top-bar-spacer"></div>
-        <button class="sync-btn" @click="syncHistory" :disabled="!currentSessionId || tempSession || loading">同步历史</button>
-        <label for="modelType" class="field-label">控制模式</label>
-        <select id="modelType" v-model="selectedModel" class="model-select">
-          <option value="1">普通对话</option>
-          <option value="3">MCP 设备控制</option>
-        </select>
-        <label for="streamingMode" class="field-label">
-          <input type="checkbox" id="streamingMode" v-model="isStreaming" />
-          流式
-        </label>
-      </div>
-
-      <div class="chat-messages" ref="messagesRef">
-        <div v-if="currentSession && currentSession.hasMore" class="load-more">
-          <button
-            class="load-more-btn"
-            :disabled="currentSession.loadingMore"
-            @click="loadMoreHistory"
-          >
-            {{ currentSession.loadingMore ? '加载中…' : '加载更早消息' }}
+  <div class="console">
+    <header class="bar">
+      <div class="brand"><img src="/home.svg" alt="">GopherAI</div>
+      <nav>
+        <button class="active" aria-current="page" @click="panel = ''">控制台</button>
+        <button @click="panel = '操作记录'">操作记录</button>
+      </nav>
+      <span class="connection" :class="{ connected: count === 3 }" role="status">{{ connection }}</span>
+      <button class="icon" aria-label="设置" title="设置" @click="panel = '设置'"><Setting/></button>
+    </header>
+    <main>
+      <section class="room" aria-label="客厅设备">
+        <div class="room-title">
+          <h1>客厅</h1>
+          <span>{{ count }} 台设备在线</span>
+          <button class="icon" aria-label="刷新设备" title="刷新设备" :disabled="syncing" @click="refresh">
+            <Refresh :class="{ rotating: syncing }"/>
           </button>
         </div>
-        <div
-          v-for="(message, index) in currentMessages"
-          :key="index"
-          :class="['message', message.role === 'user' ? 'user-message' : 'ai-message']"
-        >
-          <div class="message-header">
-            <b>{{ message.role === 'user' ? '指令' : '中枢' }}</b>
-          </div>
-          <div class="message-content" v-html="renderMarkdown(message.content)"></div>
-        </div>
-        <div v-if="streamMessage" class="message ai-message">
-          <div class="message-header">
-            <b>中枢</b>
-            <span class="streaming-indicator">●</span>
-          </div>
-          <div v-if="streamMessage.tools && streamMessage.tools.length" class="tool-trace">
-            <div v-for="(tool, i) in streamMessage.tools" :key="i" class="tool-trace-item">
-              <span class="tool-badge">工具调用</span>
-              <code>{{ tool.name }}({{ formatToolArgs(tool.args) }})</code>
-              <span :class="tool.ok ? 'tool-ok' : 'tool-fail'">{{ tool.ok ? '成功' : '失败' }}</span>
+        <p v-if="problem" class="problem" role="alert">{{ problem }}</p>
+        <div class="grid">
+          <article v-for="d in devices" :key="d.id" class="device"
+            :class="{ curtain: d.id === 'servo_curtain', enabled: d.on, unavailable: !d.available }">
+            <div class="drawing">
+              <DeviceArt :id="d.id" :on="d.on" :percent="d.percent"/>
             </div>
-          </div>
-          <div class="message-content" v-html="renderMarkdown(streamMessage.content)"></div>
+            <div class="readout">
+              <h2>{{ d.name }}</h2>
+              <span aria-live="polite">{{ d.id === 'servo_curtain' && preview != null ? preview + '%' : d.status }}</span>
+            </div>
+            <input v-if="d.id === 'servo_curtain'" aria-label="窗帘开度" type="range" min="0" max="100"
+              :disabled="d.disabled" :value="preview ?? d.percent" :style="{ '--fill': (preview ?? d.percent) + '%' }"
+              @input="preview = +$event.target.value" @change="setCurtain(d, $event)" @pointercancel="preview = null">
+            <button v-else class="toggle" role="switch" :aria-label="d.name" :aria-checked="d.on"
+              :disabled="d.disabled" @click="control(d)"></button>
+          </article>
         </div>
-        <div v-if="!currentMessages.length && !streamMessage" class="chat-empty">
-          {{ tempSession ? '输入指令开始新的会话' : '这个会话还没有消息' }}
-        </div>
-      </div>
+      </section>
 
-      <div class="chat-input">
-        <textarea
-          v-model="inputMessage"
-          placeholder="输入指令，例如：把灯打开，窗帘拉开一半"
-          @keydown.enter.exact.prevent="sendMessage"
-          :disabled="loading"
-          ref="messageInput"
-          rows="1"
-        ></textarea>
-        <button
-          type="button"
-          :disabled="!inputMessage.trim() || loading"
-          @click="sendMessage"
-          class="send-btn"
-        >
-          {{ loading ? '发送中...' : '发送' }}
-        </button>
-      </div>
-    </div>
+      <section class="assistant" aria-label="AI 助手">
+        <header class="chat-title">
+          <svg viewBox="0 0 32 32" class="spark" aria-hidden="true">
+            <path d="M16 2Q18 14 30 16Q18 18 16 30Q14 18 2 16Q14 14 16 2Z"/>
+          </svg>
+          <h2>AI 助手</h2>
+          <button class="icon" aria-label="历史会话" title="历史会话" @click="panel = '历史会话'"><Clock/></button>
+          <button class="new" @click="createNewSession" :disabled="bindingSession"><Plus/>新对话</button>
+        </header>
+        <div ref="messagesRef" class="messages" role="log" aria-label="对话内容">
+          <button v-if="currentSession?.hasMore" class="earlier" :disabled="currentSession.loadingMore" @click="loadMoreHistory">
+            {{ currentSession.loadingMore ? '加载中…' : '加载更早消息' }}
+          </button>
+          <div v-if="!visibleMessages.length" class="welcome">
+            <span class="star">✦</span>
+            <h3>{{ selectedModel === '3' ? '想让客厅有什么变化？' : '今天想聊点什么？' }}</h3>
+            <p v-if="selectedModel === '3'">试试同时控制多台设备</p>
+            <button v-if="selectedModel === '3'" @click="suggest('把灯打开，窗帘拉开一半')">把灯打开，窗帘拉开一半 <ArrowRight/></button>
+            <p v-else>普通对话模式下不会控制设备</p>
+          </div>
+          <div v-for="(msg, index) in visibleMessages" :key="index" class="message" :class="{ mine: msg.role === 'user' }">
+            <div v-if="msg.content" class="bubble" v-html="renderMarkdown(msg.content)"></div>
+            <ToolReceipt v-if="msg.tools?.length" :tools="msg.tools"/>
+          </div>
+          <p v-if="loading && !streamMessage?.content" class="thinking">正在处理…</p>
+        </div>
+        <div class="composer">
+          <div v-if="selectedModel === '3'" class="suggestions" role="group" aria-label="同时打开">
+            <span>同时打开</span>
+            <button v-for="item in shortcuts" :key="item.question" :title="item.question"
+              :aria-label="'同时打开' + item.first + '和' + item.second"
+              @click="suggest(item.question)" :disabled="loading">
+              {{ item.first }}<Plus aria-hidden="true"/>{{ item.second }}
+            </button>
+          </div>
+          <button v-else class="mode" @click="panel = '设置'">普通对话 · 切换模式</button>
+          <form @submit.prevent="sendMessage">
+            <textarea v-model="inputMessage" ref="messageInput" :disabled="loading" rows="1"
+              aria-label="消息" :placeholder="selectedModel === '3' ? '输入指令…' : '输入消息…'"
+              @keydown.enter.exact="onEnter"></textarea>
+            <button type="submit" class="send" aria-label="发送" :disabled="!inputMessage.trim() || loading || currentSession?.loadingMore"><Position/></button>
+          </form>
+        </div>
+      </section>
+    </main>
+
+    <dialog ref="drawer" :aria-label="panel" @close="panel = ''" @click.self="panel = ''">
+      <section class="sheet">
+        <header><h2>{{ panel }}</h2><button class="icon" aria-label="关闭" @click="panel = ''"><Close/></button></header>
+        <template v-if="panel === '设置'">
+          <label>对话模式
+            <select v-model="selectedModel">
+              <option value="3">MCP 设备控制</option><option value="1">普通对话</option>
+            </select>
+          </label>
+          <label>流式回复<input type="checkbox" v-model="isStreaming"></label>
+          <p>开启后，回复会逐步显示，可展开查看工具调用和设备响应耗时。</p>
+        </template>
+        <template v-if="panel === '历史会话'">
+          <button class="sync" :disabled="tempSession || loading" @click="syncHistory(); panel = ''"><Refresh/>同步当前会话</button>
+          <p v-if="!sessions.length">暂无历史会话</p>
+          <button class="history" v-for="session in sessions" :key="session.id" :class="{ selected: currentSessionId === session.id }"
+            @click="switchSession(session.id); panel = ''">{{ session.name }}</button>
+        </template>
+        <template v-if="panel === '操作记录'">
+          <p>{{ records.length ? '本页最近 50 条手动操作和流式工具调用' : '本页还没有操作记录' }}</p>
+          <div v-for="(entry, i) in records" :key="i" class="entry">
+            <div><b>{{ receipt(entry).task }}</b><span>{{ receipt(entry).label }}</span></div>
+            <p>{{ entry.time }} · {{ entry.source }}<span v-if="entry.result?.latency_ms != null"> · {{ entry.result.latency_ms }} ms</span></p>
+            <p v-if="entry.error">{{ entry.error }}</p>
+          </div>
+        </template>
+      </section>
+    </dialog>
   </div>
 </template>
 
 <script>
-
-
-import { ref, reactive, nextTick, computed, onMounted } from 'vue'
+import { ref, reactive, nextTick, computed, onMounted, onUnmounted, watch } from 'vue'
 import { ElMessage } from 'element-plus'
+import { ArrowRight, Clock, Close, Plus, Position, Refresh, Setting } from '@element-plus/icons-vue'
 import api from '../utils/api'
+import { useDevices, receipt } from '../utils/useDevices'
+import DeviceArt from '../components/DeviceArt.vue'
+import ToolReceipt from '../components/ToolReceipt.vue'
 
 export default {
   name: 'AIChat',
+  components: { DeviceArt, ToolReceipt, ArrowRight, Clock, Close, Plus, Position, Refresh, Setting },
   setup() {
-
     // 历史消息分页大小（后端单页上限 100）
     const HISTORY_PAGE_SIZE = 30
     // 后端工具事件前缀，需与 common/aihelper/model.go 的 toolEventPrefix 一致
@@ -116,7 +136,7 @@ export default {
     // 会话集合：{ [sessionId]: { id, name, messages, loaded, page, total, hasMore, loadingMore } }
     const sessions = ref({})
     const currentSessionId = ref(null)
-    const tempSession = ref(false)
+    const tempSession = ref(true)
     // 新会话在拿到后端 sessionId 之前的暂存消息，拿到 id 后整体移交给 sessions
     const tempMessages = ref([])
     const inputMessage = ref('')
@@ -127,9 +147,12 @@ export default {
     const messagesRef = ref(null)
     const messageInput = ref(null)
     const selectedModel = ref('3')
-    const isStreaming = ref(false)
+    const isStreaming = ref(true)
     // 当前流式请求的 AbortController（非响应式）
     let streamAbort = null
+    onUnmounted(() => streamAbort?.abort())
+    // 绑定 sessionId 前，即使切换到历史会话，也要保护首条问题。
+    const bindingSession = computed(() => pendingKey.value === 'temp' || streamState.value?.sessionKey === 'temp')
 
     // 当前视图对应的 key：'temp' 或 sessionId
     const activeKey = computed(() => (tempSession.value ? 'temp' : String(currentSessionId.value || '')))
@@ -144,13 +167,6 @@ export default {
       const s = streamState.value
       return s && s.sessionKey === activeKey.value ? s : null
     })
-    const formatToolArgs = (args) => {
-      try {
-        return JSON.stringify(args || {})
-      } catch (e) {
-        return String(args || '')
-      }
-    }
     const loading = computed(() => {
       if (pendingKey.value && pendingKey.value === activeKey.value) return true
       const s = streamState.value
@@ -210,7 +226,7 @@ export default {
             const sid = String(s.sessionId)
             sessionMap[sid] = createSessionState(sid, s.name)
           })
-          sessions.value = sessionMap
+          sessions.value = { ...sessionMap, ...sessions.value }
         }
       } catch (error) {
         console.error('Load sessions error:', error)
@@ -295,14 +311,8 @@ export default {
     }
 
     const createNewSession = () => {
-      // 上一个新会话还在流式中：中断，避免把内容写进新的空会话
-      if (streamState.value && streamState.value.sessionKey === 'temp') {
-        if (streamAbort) {
-          streamAbort.abort()
-          streamAbort = null
-        }
-        streamState.value = null
-      }
+      if (bindingSession.value) return
+      inputMessage.value = ''
       currentSessionId.value = 'temp'
       tempSession.value = true
       tempMessages.value = []
@@ -406,8 +416,8 @@ export default {
       if (streamState.value === state) streamState.value = null
       const text = state.content
       const arr = messagesArrayOf(state.sessionKey)
-      if (!arr || !keepContent || !text) return
-      arr.push({ role: 'assistant', content: text })
+      if (!arr || !keepContent || (!text && !state.tools.length)) return
+      arr.push({ role: 'assistant', content: text, tools: state.tools })
       if (state.sessionKey !== 'temp') {
         const sess = sessions.value[state.sessionKey]
         if (sess) sess.total += 1
@@ -420,17 +430,8 @@ export default {
     // 流被中断（连接断开 / 未收到 [DONE] 就 EOF）：保留已生成的部分内容并明确提示，
     // 不能当作正常完成静默收尾（截断的回答会被误认为完整结果）
     const handleInterruptedStream = (state) => {
-      if (streamState.value === state) streamState.value = null
-      const partial = state.content
-      if (partial) {
-        const arr = messagesArrayOf(state.sessionKey)
-        if (arr) arr.push({ role: 'assistant', content: partial })
-        const sess = state.sessionKey === 'temp' ? null : sessions.value[state.sessionKey]
-        if (sess) sess.total += 1
-        ElMessage.error('流式传输中断，已保留已生成内容')
-      } else {
-        ElMessage.error('流式连接中断，未收到任何内容')
-      }
+      finalizeStream(state, true)
+      ElMessage.error(state.content || state.tools.length ? '流式传输中断，已保留已生成内容' : '流式连接中断，未收到任何内容')
     }
 
     const sendMessage = async () => {
@@ -439,7 +440,11 @@ export default {
         ElMessage.warning('请输入消息内容')
         return
       }
-      if (loading.value) return
+      if (loading.value || currentSession.value?.loadingMore) return
+      if (streamState.value || pendingKey.value) {
+        ElMessage.warning('其他会话正在生成回复，请稍后发送')
+        return
+      }
       if (!tempSession.value && !currentSession.value) {
         ElMessage.warning('请先选择或新建会话')
         return
@@ -467,13 +472,14 @@ export default {
           ElMessage.error((err && err.message) || '发送失败，请重试')
         }
         // 回滚本轮用户消息（若后端已落库，可用"同步历史"纠正）
-        const arr = messagesArrayOf(startKey)
+        const arr = target
         if (arr && arr.length && arr[arr.length - 1].role === 'user') {
           arr.pop()
           const sess = startKey === 'temp' ? null : sessions.value[startKey]
           if (sess) sess.total = Math.max(0, sess.total - 1)
         }
       } finally {
+        refresh()
         await nextTick()
         scrollToBottom()
       }
@@ -575,7 +581,10 @@ export default {
                   try {
                     const evt = JSON.parse(delta.slice(TOOL_EVENT_PREFIX.length))
                     if (evt && evt.name) {
-                      state.tools.push({ name: evt.name, args: evt.args || {}, ok: Boolean(evt.ok) })
+                      state.tools.push(evt)
+                      record(evt)
+                      await nextTick()
+                      if (state.sessionKey === activeKey.value) scrollToBottom()
                     }
                   } catch (e) {
                     console.warn('invalid tool event', e)
@@ -610,7 +619,10 @@ export default {
           return
         }
         console.error('Stream error:', err)
-        if (!state.content) throw err // 没有内容则交给 sendMessage 回滚用户消息
+        if (!state.content && !state.tools.length) {
+          finalizeStream(state, false)
+          throw err
+        }
         handleInterruptedStream(state)
       } finally {
         if (streamAbort === controller) streamAbort = null
@@ -675,15 +687,49 @@ export default {
       loadSessions()
     })
 
-    // expose to template
+    const { devices, count, connection, problem, syncing, records, refresh, record, control } = useDevices()
+    const panel = ref('')
+    const drawer = ref(null)
+    watch(panel, name => {
+      if (name) drawer.value.showModal()
+      else drawer.value.close()
+    })
+
+    const preview = ref(null)
+    const setCurtain = (device, event) => {
+      const percent = Number(event.target.value)
+      preview.value = null
+      // 滑动只预览目标值，松手发一条指令，收到设备确认前恢复已知值。
+      event.target.value = device.percent
+      if (percent !== device.percent) control(device, percent)
+    }
+
+    const visibleMessages = computed(() => streamMessage.value
+      ? [...currentMessages.value, streamMessage.value]
+      : currentMessages.value)
+    const shortcuts = [
+      { first: '小灯', second: '风扇', question: '同时打开小灯和风扇' },
+      { first: '风扇', second: '窗帘', question: '打开风扇，同时把窗帘全部拉开' },
+      { first: '小灯', second: '窗帘', question: '打开小灯，同时把窗帘全部拉开' }
+    ]
+    const suggest = (question) => {
+      inputMessage.value = question
+      messageInput.value?.focus()
+    }
+    const onEnter = (event) => {
+      if (event.isComposing) return
+      event.preventDefault()
+      sendMessage()
+    }
     return {
       sessions: computed(() => Object.values(sessions.value)),
+      devices, count, connection, problem, syncing, records, refresh, control, receipt,
+      panel, drawer, preview, setCurtain, visibleMessages, suggest, shortcuts, onEnter,
+      bindingSession,
       currentSessionId,
       tempSession,
       currentSession,
-      currentMessages,
       streamMessage,
-      formatToolArgs,
       inputMessage,
       loading,
       messagesRef,
@@ -701,517 +747,4 @@ export default {
 }
 </script>
 
-<style scoped>
-/* ===== 实体控制台设计令牌 ===== */
-.ai-chat-container {
-  --body: #24272c;        /* 机身 */
-  --body-deep: #1b1e22;   /* 机身暗部（侧栏/顶栏/输入条） */
-  --screen: #121519;      /* 内嵌屏幕 */
-  --ink: #e4e8ed;         /* 屏上文字 */
-  --ink-dim: #8b939e;     /* 屏上次级文字 */
-  --amber: #e8a33d;       /* 琥珀指示 */
-  --amber-deep: #b97f24;
-  --green: #43d17c;       /* LED 绿 */
-  --line: rgba(255, 255, 255, 0.08);
-
-  height: 100vh;
-  display: flex;
-  background: var(--body);
-  color: var(--ink);
-  overflow: hidden;
-  font-family: "PingFang SC", "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif;
-}
-
-/* 铭牌刻字：等宽 + 大字距 */
-.session-list-header > span,
-.field-label,
-.nameplate-text,
-.message-header b {
-  font-family: Consolas, "Courier New", monospace;
-  letter-spacing: 0.14em;
-  font-size: 11px;
-  font-weight: 700;
-  text-transform: uppercase;
-}
-
-/* ===== 左侧：会话通道 ===== */
-.session-list {
-  width: 232px;
-  height: 100vh;
-  display: flex;
-  flex-direction: column;
-  background: var(--body-deep);
-  border-right: 1px solid #000;
-  box-shadow: inset -1px 0 0 rgba(255, 255, 255, 0.04);
-}
-
-.session-list-header {
-  padding: 16px 14px 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  align-items: stretch;
-  border-bottom: 1px solid var(--line);
-}
-
-.session-list-header > span {
-  color: var(--ink-dim);
-  text-align: left;
-  padding-left: 2px;
-}
-
-.new-chat-btn {
-  width: 100%;
-  padding: 10px 0;
-  cursor: pointer;
-  background: #2f333a;
-  color: var(--ink);
-  border: 1px solid #101215;
-  border-bottom: 3px solid #101215;
-  border-radius: 6px;
-  font-size: 13px;
-  font-weight: 600;
-  transition: transform 0.08s ease, border-bottom-width 0.08s ease, background 0.15s ease;
-}
-
-.new-chat-btn:hover {
-  background: #383d46;
-}
-
-.new-chat-btn:active {
-  transform: translateY(2px);
-  border-bottom-width: 1px;
-}
-
-.session-list-ul {
-  list-style: none;
-  padding: 6px 0;
-  margin: 0;
-  flex: 1;
-  overflow-y: auto;
-}
-
-.session-item {
-  padding: 11px 16px;
-  cursor: pointer;
-  color: var(--ink-dim);
-  font-size: 13px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  border-left: 3px solid transparent;
-  transition: background 0.15s ease, color 0.15s ease;
-}
-
-.session-item:hover {
-  background: rgba(255, 255, 255, 0.04);
-  color: var(--ink);
-}
-
-.session-item.active {
-  background: rgba(232, 163, 61, 0.1);
-  color: var(--amber);
-  border-left-color: var(--amber);
-}
-
-/* ===== 右侧主区 ===== */
-.chat-section {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  min-height: 0;
-  overflow: hidden;
-}
-
-.top-bar {
-  background: var(--body-deep);
-  border-bottom: 1px solid #000;
-  box-shadow: inset 0 -1px 0 rgba(255, 255, 255, 0.04);
-  display: flex;
-  align-items: center;
-  padding: 10px 16px;
-  gap: 14px;
-}
-
-.top-bar-spacer {
-  flex: 1;
-}
-
-.nameplate {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.nameplate-text {
-  color: var(--ink);
-}
-
-.led {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--green);
-  box-shadow: 0 0 6px var(--green);
-  animation: ledBreathe 2.4s ease-in-out infinite;
-}
-
-@keyframes ledBreathe {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.45; }
-}
-
-.back-btn,
-.sync-btn {
-  background: #2f333a;
-  color: var(--ink);
-  border: 1px solid #101215;
-  border-bottom: 3px solid #101215;
-  border-radius: 6px;
-  padding: 7px 13px;
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: transform 0.08s ease, border-bottom-width 0.08s ease, background 0.15s ease;
-}
-
-.back-btn:hover,
-.sync-btn:hover:not(:disabled) {
-  background: #383d46;
-}
-
-.back-btn:active,
-.sync-btn:active:not(:disabled) {
-  transform: translateY(2px);
-  border-bottom-width: 1px;
-}
-
-.sync-btn:disabled {
-  color: #5a616b;
-  background: #26292e;
-  cursor: not-allowed;
-}
-
-.field-label {
-  color: var(--ink-dim);
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  cursor: pointer;
-}
-
-.model-select {
-  padding: 6px 10px;
-  background: var(--screen);
-  border: 1px solid #000;
-  box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.5);
-  border-radius: 4px;
-  color: var(--ink);
-  font-size: 13px;
-  cursor: pointer;
-}
-
-/* ===== 内嵌屏幕：消息区 ===== */
-.chat-messages {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  margin: 14px;
-  padding: 22px 24px;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  background: var(--screen);
-  border-radius: 8px;
-  border: 1px solid #000;
-  box-shadow: inset 0 2px 14px rgba(0, 0, 0, 0.6);
-}
-
-.chat-messages::-webkit-scrollbar {
-  width: 8px;
-}
-.chat-messages::-webkit-scrollbar-thumb {
-  background: #2c3138;
-  border-radius: 4px;
-}
-.chat-messages::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-/* ===== 历史分页 ===== */
-.load-more {
-  display: flex;
-  justify-content: center;
-  padding-bottom: 4px;
-}
-
-.load-more-btn {
-  padding: 6px 16px;
-  background: transparent;
-  color: var(--ink-dim);
-  border: 1px dashed rgba(255, 255, 255, 0.18);
-  border-radius: 20px;
-  font-size: 12px;
-  font-family: Consolas, "Courier New", monospace;
-  letter-spacing: 0.08em;
-  cursor: pointer;
-  transition: color 0.15s ease, border-color 0.15s ease;
-}
-
-.load-more-btn:hover:not(:disabled) {
-  color: var(--amber);
-  border-color: rgba(232, 163, 61, 0.5);
-}
-
-.load-more-btn:disabled {
-  color: #5a616b;
-  border-color: rgba(255, 255, 255, 0.08);
-  cursor: not-allowed;
-}
-
-.chat-empty {
-  margin: auto;
-  color: #5a616b;
-  font-size: 13px;
-  letter-spacing: 0.06em;
-}
-
-.message {
-  max-width: 72%;
-  padding: 10px 14px;
-  border-radius: 4px;
-  line-height: 1.7;
-  word-wrap: break-word;
-  font-size: 14.5px;
-  box-sizing: border-box;
-}
-
-.user-message {
-  align-self: flex-end;
-  background: rgba(232, 163, 61, 0.08);
-  border: 1px solid rgba(232, 163, 61, 0.32);
-  border-left: 3px solid var(--amber);
-  color: #f0ddba;
-}
-
-.ai-message {
-  align-self: flex-start;
-  background: rgba(255, 255, 255, 0.03);
-  border: 1px solid var(--line);
-  border-left: 3px solid #4a525d;
-  color: var(--ink);
-}
-
-.message-header {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 6px;
-}
-
-.user-message .message-header b {
-  color: var(--amber);
-}
-
-.ai-message .message-header b {
-  color: var(--ink-dim);
-}
-
-.streaming-indicator {
-  color: var(--amber);
-  font-size: 9px;
-  animation: ledBreathe 1s ease-in-out infinite;
-}
-
-.message-content {
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-
-.message-content code {
-  background: rgba(255, 255, 255, 0.08);
-  padding: 1px 5px;
-  border-radius: 3px;
-  font-family: Consolas, "Courier New", monospace;
-  font-size: 13px;
-}
-
-.tool-trace {
-  margin-bottom: 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.tool-trace-item {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 4px 8px;
-  border-left: 2px solid var(--amber);
-  background: rgba(255, 255, 255, 0.04);
-  font-size: 12px;
-}
-
-.tool-trace-item code {
-  font-family: Consolas, "Courier New", monospace;
-  color: var(--ink-dim);
-  word-break: break-all;
-}
-
-.tool-badge {
-  flex: none;
-  color: var(--amber);
-  font-size: 11px;
-}
-
-.tool-ok {
-  flex: none;
-  color: #5fbf7f;
-  font-size: 11px;
-}
-
-.tool-fail {
-  flex: none;
-  color: #e06c75;
-  font-size: 11px;
-}
-
-/* ===== 输入条 ===== */
-.chat-input {
-  padding: 12px 16px 14px;
-  background: var(--body-deep);
-  border-top: 1px solid #000;
-  position: relative;
-}
-
-.chat-input textarea {
-  width: 100%;
-  resize: none;
-  border: 1px solid #000;
-  border-radius: 6px;
-  padding: 12px 104px 12px 14px;
-  font-size: 14.5px;
-  outline: none;
-  background: var(--screen);
-  color: var(--ink);
-  min-height: 20px;
-  max-height: 160px;
-  box-shadow: inset 0 2px 8px rgba(0, 0, 0, 0.5);
-  transition: border-color 0.15s ease;
-}
-
-.chat-input textarea::placeholder {
-  color: #5a616b;
-}
-
-.chat-input textarea:focus {
-  border-color: rgba(232, 163, 61, 0.45);
-}
-
-.send-btn {
-  position: absolute;
-  right: 26px;
-  bottom: 20px;
-  padding: 9px 20px;
-  border: none;
-  border-bottom: 3px solid var(--amber-deep);
-  border-radius: 6px;
-  background: var(--amber);
-  color: #1c1403;
-  font-size: 14px;
-  font-weight: 700;
-  cursor: pointer;
-  transition: transform 0.08s ease, border-bottom-width 0.08s ease, background 0.15s ease;
-}
-
-.send-btn:hover:not(:disabled) {
-  background: #f0b456;
-}
-
-.send-btn:active:not(:disabled) {
-  transform: translateY(2px);
-  border-bottom-width: 1px;
-}
-
-.send-btn:disabled {
-  background: #3a3f47;
-  color: #6b727c;
-  border-bottom-color: #26292e;
-  cursor: not-allowed;
-}
-
-/* ===== 窄屏适配：侧栏变横向通道条 ===== */
-@media (max-width: 768px) {
-  .ai-chat-container {
-    flex-direction: column;
-  }
-
-  .session-list {
-    width: 100%;
-    height: auto;
-    flex-direction: row;
-    align-items: center;
-    border-right: none;
-    border-bottom: 1px solid #000;
-    overflow: hidden;
-  }
-
-  .session-list-header {
-    flex-direction: row;
-    align-items: center;
-    gap: 10px;
-    padding: 8px 10px;
-    border-bottom: none;
-  }
-
-  .session-list-header > span {
-    display: none;
-  }
-
-  .new-chat-btn {
-    width: auto;
-    padding: 8px 12px;
-    white-space: nowrap;
-  }
-
-  .session-list-ul {
-    display: flex;
-    flex-direction: row;
-    overflow-x: auto;
-    padding: 0 6px;
-  }
-
-  .session-item {
-    white-space: nowrap;
-    padding: 8px 12px;
-    border-left: none;
-    border-bottom: 2px solid transparent;
-  }
-
-  .session-item.active {
-    border-left: none;
-    border-bottom-color: var(--amber);
-  }
-
-  .top-bar {
-    flex-wrap: wrap;
-    gap: 8px;
-    padding: 8px 10px;
-  }
-
-  .nameplate {
-    display: none;
-  }
-
-  .chat-messages {
-    margin: 10px;
-    padding: 14px;
-  }
-
-  .message {
-    max-width: 90%;
-  }
-}
-</style>
+<style scoped src="./console.css"></style>
