@@ -131,17 +131,19 @@ func (h *handlers) getDeviceState(_ context.Context, r mcp.CallToolRequest) (*mc
 		return mcp.NewToolResultError(fmt.Sprintf("未知设备 %q，可用设备：%s", id, strings.Join(h.exec.Registry().IDs(), ", "))), nil
 	}
 	st, ok := h.exec.DeviceState(id)
+	node := h.exec.NodeState(dev.NodeID)
+	snapshot := map[string]any{"device_id": id, "node": node, "state": st.State, "ts": st.TS}
 	if !ok {
 		// 非错误结果：明确说明没有状态记录，避免模型编造
-		return mcp.NewToolResultText(fmt.Sprintf("%s（%s）暂无状态上报记录：设备可能刚上线，或从未执行过操作，可通过 control_device 控制后查看",
+		return mcp.NewToolResultStructured(snapshot, fmt.Sprintf("%s（%s）暂无状态上报记录：设备可能刚上线，或从未执行过操作，可通过 control_device 控制后查看",
 			dev.Name, dev.ID)), nil
 	}
 	text := fmt.Sprintf("%s（%s）当前状态：%s，上报于%s",
 		dev.Name, dev.ID, formatState(st.State), ageText(st.TS))
-	if h.exec.NodeState(dev.NodeID) == device.NodeOffline {
+	if node == device.NodeOffline {
 		text += "；注意：设备节点当前已离线，以上是该设备最后一次上报的状态，可能已过期"
 	}
-	return mcp.NewToolResultText(text), nil
+	return mcp.NewToolResultStructured(snapshot, text), nil
 }
 
 // ageText 上报时间的人性化描述
@@ -178,7 +180,9 @@ func (h *handlers) controlDevice(ctx context.Context, r mcp.CallToolRequest) (*m
 		}
 		return nil, err
 	}
-	return mcp.NewToolResultText(successText(out)), nil
+	return mcp.NewToolResultStructured(map[string]any{
+		"device_id": out.Device.ID, "state": out.State, "latency_ms": out.Latency.Milliseconds(),
+	}, successText(out)), nil
 }
 
 func parseRequest(r mcp.CallToolRequest) (device.Request, error) {

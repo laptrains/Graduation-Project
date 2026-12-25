@@ -76,6 +76,8 @@ go run ./cmd/mcp-cli -url http://localhost:18081/mcp control servo_curtain set_a
 **坑**：`-url` 必须写在子命令**前面**，`flag.Parse` 之后才取子命令。
 
 ### 6. 其他约定
+
+- 验证多设备快捷指令时，在同一会话正序、倒序各跑三组，每轮前用 `mcp-cli` 把灯、风扇关闭，窗帘设为 0°。模型可能沿用历史成功回复却没有调用工具。每轮核对两个不同的 `req_id`、两条设备回执及三台设备的 `state`，确保未选中的设备保持关闭。只在模拟器中做这种重置。
 - `MCP_SERVER_URL` 默认 `http://localhost:8081/mcp`，分机部署必须改。
 - 工具业务失败走 `result.IsError`，不是 HTTP 500，前端看到的是自然语言，排查看后端日志。
 - 模型必须支持 tool calling，否则拿不到 `tool_calls`，表现为“只说不会做”。
@@ -100,6 +102,10 @@ docker exec -it gopherai-mysql mysql -uroot -p20050302 Gopheral
 ```
 
 ## 五、前端与构建坑
+
+- 控制台依赖 `get_device_state` 和 `control_device` 的 `structuredContent`。旧版 MCP 进程能返回文字，但新控制台会缺少状态。联调时重新编译并启动 MCP Server，后端的 `MCP_SERVER_URL` 指向同一端点。
+- `-drop-status` 下模拟器先执行再丢弃回执。超时后查询可能读到旧缓存，不能凭这次查询解除「执行未确认」。上报时间只有秒级精度，同秒内也要比较开关和角度。
+- 全屏页面出现额外的一行滚动时，先排查 `public/index.html` 的 `</html>` 后是否残留字符。曾有一个多余的 `>` 导致桌面页面多出 18px。
 
 - 项目路径含括号 `GopherAI-v2(1)`，webpack 的 copy 插件 glob 会被当成 extglob 解析，`vue.config.js` 里已改成相对 glob，**不要改回去**。
 - 前端接口前缀是 `/api`，靠 devServer 代理重写到 `/api/v1`（`vue.config.js`）。生产构建的 `dist` 需要 nginx 把 `/api` 反代到 `:9090/api/v1`，后端不托管静态资源。

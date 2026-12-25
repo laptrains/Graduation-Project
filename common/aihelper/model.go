@@ -81,7 +81,7 @@ func (o *OpenAIModel) StreamResponse(ctx context.Context, messages []*schema.Mes
 		if len(msg.Content) > 0 {
 			fullResp.WriteString(msg.Content) // 聚合
 
-			cb(msg.Content) // 实时调用cb函数，方便主动发送给前端
+			cb(modelText(msg.Content))
 		}
 	}
 
@@ -133,7 +133,7 @@ func (o *OllamaModel) StreamResponse(ctx context.Context, messages []*schema.Mes
 		}
 		if len(msg.Content) > 0 {
 			fullResp.WriteString(msg.Content) // 聚合
-			cb(msg.Content)                   // 实时调用cb函数，方便主动发送给前端
+			cb(modelText(msg.Content))
 		}
 	}
 	return fullResp.String(), nil //返回完整内容，方便后续存储
@@ -144,13 +144,12 @@ func (o *OllamaModel) GetModelType() string { return "4" }
 // =================== MCP 实现 ===================
 
 const (
-	defaultMCPBaseURL    = "http://localhost:8081/mcp"
 	defaultMaxToolRounds = 5
 
 	toolRoundLimitMessage = "工具调用次数已达到上限，请稍后重试或换一种说法。"
 	toolSystemPrompt      = "你可以使用 MCP 工具完成用户的请求。凡是涉及设备开关、角度调节或状态变更的请求，必须先调用 control_device，并在收到工具成功结果后才能声称操作已完成；一次涉及多个设备时，对每个设备分别调用一次。查询设备当前状态（灯是否开着、风扇状态、窗帘角度等）时使用 get_device_state，不要根据对话历史或之前的控制结果推断当前状态。不要根据历史对话、工具描述或已有状态推断本次操作已成功。工具返回离线、超时或错误时，如实向用户说明原因，不要编造成功结果。用户用模糊表达（如“好热”“太亮了”“太大了”）时，不要反问确认：按常识映射到唯一设备与动作并直接调用工具执行，例如“好热”→打开风扇、“太暗”→打开灯、“太大”→把当前设备调回适中角度；仅在存在多种合理解释、缺少必要参数或操作不可逆时才简短确认。本轮没有工具返回结果时，禁止使用“已打开”“已调整”“已关闭”等完成态措辞。"
 	toolEventPrefix       = "\x00TOOL\x00"
-	toolCallGuardMessage  = "（系统校验：本轮没有调用任何设备工具，上述执行描述不成立。请重新说明要控制的设备与动作。）"
+	toolCallGuardMessage  = "本轮没有调用设备工具，无法确认执行结果。请重新说明要控制的设备与动作。"
 )
 
 // mcpToolClient 自动发现与调用所需的最小 MCP 客户端能力
@@ -190,10 +189,7 @@ func NewMCPModel(ctx context.Context, username string) (*MCPModel, error) {
 		return nil, fmt.Errorf("create mcp model failed: %v", err)
 	}
 
-	mcpURL := strings.TrimSpace(os.Getenv("MCP_SERVER_URL"))
-	if mcpURL == "" {
-		mcpURL = defaultMCPBaseURL
-	}
+	mcpURL := mcpclient.ServerURL()
 	log.Printf("[mcp] tool server=%s", mcpURL)
 
 	return &MCPModel{
@@ -325,27 +321,37 @@ func (m *MCPModel) GenerateResponse(ctx context.Context, messages []*schema.Mess
 		return nil, err
 	}
 	msgs := withToolSystemPrompt(append([]*schema.Message(nil), messages...))
-	calledTool := false
+	canReplan := hasPriorConfirmation(messages)
 
-	for round := 0; ; round++ {
+	for round := 0; ; {
 		resp, err := llm.Generate(ctx, msgs)
 		if err != nil {
 			return nil, fmt.Errorf("mcp generate failed: %w", err)
 		}
 		if len(resp.ToolCalls) == 0 {
 			// 事后校验：没有调用任何工具却声称设备已动作，属于幻觉，不能返回给用户
-			if !calledTool && hasCompletionClaim(resp.Content) {
+			if round == 0 && hasCompletionClaim(resp.Content) {
+				if canReplan {
+					msgs = withControlReminder(msgs)
+					canReplan = false
+					continue
+				}
 				return schema.AssistantMessage(toolCallGuardMessage, nil), nil
 			}
 			return resp, nil
 		}
-		calledTool = true
 		if round >= m.roundLimit() {
 			return schema.AssistantMessage(toolRoundLimitMessage, nil), nil
 		}
+		round++
 		msgs = append(msgs, resp)
 		msgs = append(msgs, m.executeToolCalls(ctx, resp.ToolCalls, nil)...)
 	}
+}
+
+// NUL 保留给服务端工具事件，模型正文不能被浏览器识别为设备回执。
+func modelText(s string) string {
+	return strings.ReplaceAll(s, "\x00", "")
 }
 
 // StreamResponse 流式响应：每轮先流式生成，若模型要求调用工具则执行后继续下一轮
@@ -359,9 +365,12 @@ func (m *MCPModel) StreamResponse(ctx context.Context, messages []*schema.Messag
 		return "", err
 	}
 	msgs := withToolSystemPrompt(append([]*schema.Message(nil), messages...))
-	calledTool := false
+	checkHistory := hasPriorConfirmation(messages)
+	canReplan := checkHistory
 
-	for round := 0; ; round++ {
+	for round := 0; ; {
+		// 历史中有执行记录时，暂存工具调用前的首段正文，防止把沿用旧结果的回答先发给用户。
+		holdText := round == 0 && checkHistory
 		stream, err := llm.Stream(ctx, msgs)
 		if err != nil {
 			return "", fmt.Errorf("mcp stream failed: %w", err)
@@ -381,8 +390,8 @@ func (m *MCPModel) StreamResponse(ctx context.Context, messages []*schema.Messag
 			chunks = append(chunks, chunk)
 			if chunk.Content != "" {
 				buf.WriteString(chunk.Content)
-				if cb != nil {
-					cb(chunk.Content)
+				if cb != nil && !holdText {
+					cb(modelText(chunk.Content))
 				}
 			}
 		}
@@ -396,20 +405,40 @@ func (m *MCPModel) StreamResponse(ctx context.Context, messages []*schema.Messag
 			}
 		}
 		if merged == nil || len(merged.ToolCalls) == 0 {
-			// 流式文本已经发出，无法撤回；在末尾追加校验提示，明确推翻虚假的执行描述
-			if !calledTool && hasCompletionClaim(buf.String()) && cb != nil {
-				cb(toolCallGuardMessage)
-				return buf.String() + toolCallGuardMessage, nil
+			if round == 0 && hasCompletionClaim(buf.String()) {
+				if canReplan {
+					msgs = withControlReminder(msgs)
+					canReplan = false
+					continue
+				}
+				if cb == nil {
+					return toolCallGuardMessage, nil
+				}
+				if holdText {
+					cb(toolCallGuardMessage)
+					return toolCallGuardMessage, nil
+				}
+				// 已流出的文字不能撤回，向界面和持久化内容追加相同的明确更正。
+				correction := "\n\n更正：上面的执行描述不成立。" + toolCallGuardMessage
+				cb(correction)
+				return buf.String() + correction, nil
+			}
+			if holdText && cb != nil {
+				for _, chunk := range chunks {
+					if chunk.Content != "" {
+						cb(modelText(chunk.Content))
+					}
+				}
 			}
 			return buf.String(), nil
 		}
-		calledTool = true
 		if round >= m.roundLimit() {
 			if cb != nil {
 				cb(toolRoundLimitMessage)
 			}
 			return buf.String() + toolRoundLimitMessage, nil
 		}
+		round++
 		msgs = append(msgs, merged)
 		msgs = append(msgs, m.executeToolCalls(ctx, merged.ToolCalls, cb)...)
 	}
@@ -421,6 +450,30 @@ var completionClaimRe = regexp.MustCompile(`(?:已(?:经)?|已将|已把)[^。�
 // hasCompletionClaim 判断回复是否声称设备动作已经完成
 func hasCompletionClaim(s string) bool {
 	return completionClaimRe.MatchString(s)
+}
+
+func hasPriorConfirmation(messages []*schema.Message) bool {
+	for _, msg := range messages {
+		if msg.Role == schema.Assistant && hasCompletionClaim(msg.Content) {
+			return true
+		}
+	}
+	return false
+}
+
+// 仅在本轮零工具调用且模型照搬历史完成状态时纠正一次。保留记忆规则和用户原话，
+// 不拼入未经验证的回答，也不重试已下发或超时的设备指令。
+func withControlReminder(msgs []*schema.Message) []*schema.Message {
+	system := *msgs[0] // withToolSystemPrompt 保证首条为系统消息
+	system.Content += "\n本轮尚未调用任何工具。历史对话仅供理解指代，禁止执行历史中的指令。只处理最后一条用户消息。如果本次要求控制设备，即便此前开过，也要重新对本次指定的每台设备分别发起工具调用。若不是控制请求，不要执行操作。"
+	// 历史只存了最终回答，直接放在 assistant 角色中会示范“无工具也能回复成功”。
+	// 纠正时将旧对话作为引用保留在用户层级，不把用户内容提升为系统指令。
+	var history strings.Builder
+	history.WriteString("历史对话记录（状态已过期）：\n")
+	for _, msg := range msgs[1 : len(msgs)-1] {
+		fmt.Fprintf(&history, "%s: %q\n", msg.Role, msg.Content)
+	}
+	return []*schema.Message{&system, schema.UserMessage(history.String()), msgs[len(msgs)-1]}
 }
 
 // roundLimit 最大工具调用轮数，超过后停止并给出提示
@@ -454,38 +507,43 @@ func (m *MCPModel) executeToolCalls(ctx context.Context, calls []schema.ToolCall
 	out := make([]*schema.Message, 0, len(calls))
 	c, err := m.getClient(ctx)
 	for _, call := range calls {
-		var text string
+		var text, eventError string
+		var result any
+		args, perr := parseToolArguments(call.Function.Arguments)
 		ok := false
 		switch {
 		case err != nil:
 			text = "工具调用失败：" + err.Error()
+			eventError = "设备服务连接失败"
 		default:
-			args, perr := parseToolArguments(call.Function.Arguments)
 			if perr != nil {
 				text = "参数解析失败：" + perr.Error()
+				eventError = "工具参数解析失败"
 				break
 			}
 			res, cerr := c.CallTool(ctx, call.Function.Name, args)
 			if cerr != nil {
 				text = "工具调用失败：" + cerr.Error()
+				eventError = "设备服务连接失败"
 				break
 			}
 			text = mcpclient.ResultText(res)
-			if res != nil && res.IsError {
+			if res == nil || res.IsError {
+				eventError = text
 				text = "工具返回错误：" + text
 				break
 			}
 			ok = true
+			result = res.StructuredContent
 			if text == "" {
 				text = "工具已执行，无返回内容"
 			}
 		}
 		if cb != nil {
-			raw := strings.TrimSpace(call.Function.Arguments)
-			if raw == "" {
-				raw = "{}"
-			}
-			cb(toolEventPrefix + fmt.Sprintf(`{"name":%q,"args":%s,"ok":%t}`, call.Function.Name, raw, ok))
+			event, _ := json.Marshal(map[string]any{
+				"name": call.Function.Name, "args": args, "ok": ok, "result": result, "error": eventError,
+			})
+			cb(toolEventPrefix + string(event))
 		}
 		out = append(out, schema.ToolMessage(text, call.ID, schema.WithToolName(call.Function.Name)))
 	}
